@@ -1,0 +1,125 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./server/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "check_port_connectivity"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  auth-service:
+    build:
+      context: ./server
+      dockerfile: Dockerfile.auth
+    ports:
+      - "8001:8001"
+    environment:
+      DATABASE_URL_AUTH: postgresql://postgres:postgres@postgres:5432/auth_db
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      JWT_SECRET: ${JWT_SECRET:-super-secret-jwt-key-change-in-production}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  request-service:
+    build:
+      context: ./server
+      dockerfile: Dockerfile.request
+    ports:
+      - "8002:8002"
+    environment:
+      DATABASE_URL_REQUEST: postgresql://postgres:postgres@postgres:5432/request_db
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      JWT_SECRET: ${JWT_SECRET:-super-secret-jwt-key-change-in-production}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  inventory-service:
+    build:
+      context: ./server
+      dockerfile: Dockerfile.inventory
+    ports:
+      - "8003:8003"
+    environment:
+      DATABASE_URL_INVENTORY: postgresql://postgres:postgres@postgres:5432/inventory_db
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      JWT_SECRET: ${JWT_SECRET:-super-secret-jwt-key-change-in-production}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  history-service:
+    build:
+      context: ./server
+      dockerfile: Dockerfile.history
+    ports:
+      - "8004:8004"
+    environment:
+      DATABASE_URL_HISTORY: postgresql://postgres:postgres@postgres:5432/history_db
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      JWT_SECRET: ${JWT_SECRET:-super-secret-jwt-key-change-in-production}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  api-gateway:
+    build:
+      context: ./server
+      dockerfile: Dockerfile.gateway
+    ports:
+      - "8000:8000"
+    environment:
+      AUTH_SERVICE_URL: http://auth-service:8001
+      REQUEST_SERVICE_URL: http://request-service:8002
+      INVENTORY_SERVICE_URL: http://inventory-service:8003
+      HISTORY_SERVICE_URL: http://history-service:8004
+      CORS_ORIGINS: http://localhost:3000
+    depends_on:
+      - auth-service
+      - request-service
+      - inventory-service
+      - history-service
+
+  client:
+    build:
+      context: ./client
+    ports:
+      - "3000:3000"
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:8000/api
+    depends_on:
+      - api-gateway
+
+volumes:
+  pgdata:
